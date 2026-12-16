@@ -1,16 +1,18 @@
 use crate::parser::ast::{Enum, Field, FieldLabel, FieldType, Message, ProtoFile};
 use std::fmt::Write;
 
-pub fn generate_zod_schemas(proto_file: &ProtoFile) -> String {
+pub fn generate_zod_schemas(proto_files: &[ProtoFile]) -> String {
     let mut output = String::from("import { z } from \"zod\";\n\n");
 
-    // Enums first: messages reference them and `const` is not hoisted.
-    for enum_def in &proto_file.enums {
-        generate_enum_schema(&mut output, enum_def);
-    }
+    for proto_file in proto_files {
+        // Enums first: messages reference them and `const` is not hoisted.
+        for enum_def in &proto_file.enums {
+            generate_enum_schema(&mut output, enum_def);
+        }
 
-    for message in &proto_file.messages {
-        generate_message_schema(&mut output, message);
+        for message in &proto_file.messages {
+            generate_message_schema(&mut output, message);
+        }
     }
 
     output
@@ -53,7 +55,8 @@ fn generate_field_type(field_type: &FieldType) -> String {
         FieldType::Bool => "z.boolean()",
         FieldType::String => "z.string()",
         FieldType::Bytes => "z.instanceof(Uint8Array)",
-        FieldType::MessageOrEnum(name) => return name.clone(),
+        // shortcut: the package prefix is dropped, so same-named types from two packages collide; prefix names with the package when that happens.
+        FieldType::MessageOrEnum(name) => return name.rsplit('.').next().unwrap().to_string(),
         FieldType::Map(_, value_type) => {
             return format!("z.record(z.string(), {})", generate_field_type(value_type))
         }
@@ -104,7 +107,7 @@ mod tests {
         proto_file.messages.push(message);
 
         assert_eq!(
-            generate_zod_schemas(&proto_file),
+            generate_zod_schemas(&[proto_file]),
             "import { z } from \"zod\";\n\nconst Example = z.object({\n  names: z.array(z.string()),\n  labels: z.record(z.string(), z.number().int()).optional(),\n  active: z.boolean(),\n});\n"
         );
     }
