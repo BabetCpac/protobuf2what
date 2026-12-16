@@ -51,16 +51,29 @@ impl From<std::io::Error> for ConversionError {
 }
 
 /// Parses `entry` and every file it imports, imports first.
-pub fn load_proto_with_imports(entry: &Path) -> Result<Vec<ProtoFile>, ConversionError> {
+///
+/// Imports are looked up in `include_dirs` (in order), then next to the importing file, then next to `entry`.
+pub fn load_proto_with_imports(
+    entry: &Path,
+    include_dirs: &[PathBuf],
+) -> Result<Vec<ProtoFile>, ConversionError> {
+    if let Some(missing) = include_dirs.iter().find(|dir| !dir.is_dir()) {
+        return Err(ConversionError::FileReadError(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("include folder '{}' does not exist", missing.display()),
+        )));
+    }
+
     let root_dir = entry.parent().unwrap_or(Path::new("")).to_path_buf();
     let mut seen = HashSet::new();
     let mut loaded = Vec::new();
-    load_recursive(entry, &root_dir, &mut seen, &mut loaded)?;
+    load_recursive(entry, include_dirs, &root_dir, &mut seen, &mut loaded)?;
     Ok(loaded)
 }
 
 fn load_recursive(
     path: &Path,
+    include_dirs: &[PathBuf],
     root_dir: &Path,
     seen: &mut HashSet<PathBuf>,
     loaded: &mut Vec<ProtoFile>,
@@ -76,12 +89,16 @@ fn load_recursive(
 
     let file_dir = canonical.parent().unwrap_or(root_dir);
     for import in &proto_file.imports {
-        let found = [file_dir, root_dir]
+        let found = include_dirs
             .iter()
+            .map(PathBuf::as_path)
+            .chain([file_dir, root_dir])
             .map(|dir| dir.join(&import.path))
             .find(|candidate| candidate.is_file());
         match found {
-            Some(import_path) => load_recursive(&import_path, root_dir, seen, loaded)?,
+            Some(import_path) => {
+                load_recursive(&import_path, include_dirs, root_dir, seen, loaded)?
+            }
             // Well-known types like google/protobuf/*.proto are usually not on disk.
             None => warn!(
                 "Import '{}' from {} not found, skipping it",
@@ -115,7 +132,7 @@ mod tests {
         )
         .unwrap();
 
-        let files = load_proto_with_imports(&dir.join("user.proto")).unwrap();
+        let files = load_proto_with_imports(&dir.join("user.proto"), &[]).unwrap();
         fs::remove_dir_all(&dir).unwrap();
 
         let packages: Vec<_> = files.iter().map(|f| f.package.as_deref()).collect();
@@ -127,5 +144,37 @@ mod tests {
         assert!(address_at < user_at);
         assert!(zod.contains("  home: Address.optional(),"));
         assert!(zod.contains("  others: z.record(z.string(), Address).optional(),"));
+    }
+
+    #[test]
+    fn include_dirs_are_searched_first_and_must_exist() {
+        let dir = std::env::temp_dir().join(format!("p2z_include_{}", std::process::id()));
+        fs::create_dir_all(dir.join("vendor/common")).unwrap();
+        fs::create_dir_all(dir.join("app/common")).unwrap();
+        fs::write(
+            dir.join("vendor/common/address.proto"),
+            "syntax = \"proto3\";\nmessage Address { string street = 1; }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("app/common/address.proto"),
+            "syntax = \"proto3\";\nmessage Decoy { string street = 1; }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("app/user.proto"),
+            "syntax = \"proto3\";\nimport \"common/address.proto\";\nmessage User { Address home = 1; }\n",
+        )
+        .unwrap();
+
+        let entry = dir.join("app/user.proto");
+        let found = load_proto_with_imports(&entry, &[dir.join("vendor")]);
+        let missing = load_proto_with_imports(&entry, &[dir.join("nope")]);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let zod = generate_zod_schemas(&found.unwrap());
+        assert!(zod.contains("const Address"));
+        assert!(!zod.contains("Decoy"));
+        assert!(missing.unwrap_err().to_string().contains("nope"));
     }
 }
