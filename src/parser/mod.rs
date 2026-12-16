@@ -523,14 +523,7 @@ where
         tokens.next(); // Consume 'map'
         parse_map_field(tokens)?
     } else {
-        // Parse field type
-        let type_token = tokens
-            .next()
-            .ok_or(ParseError::UnexpectedEndOfInput(start_location))?;
-
-        debug!("Parsing field type: {:?}", type_token);
-
-        let typ = parse_field_type(&type_token)?;
+        let typ = parse_type_name(tokens, start_location)?;
 
         // Parse field name
         let name = parse_field_name(tokens)?;
@@ -1283,6 +1276,47 @@ where
     }
 }
 
+fn parse_type_name<'a, I>(
+    tokens: &mut Peekable<I>,
+    location: Location,
+) -> Result<FieldType, ParseError>
+where
+    I: Iterator<Item = TokenWithLocation<'a>>,
+{
+    let type_token = tokens
+        .next()
+        .ok_or(ParseError::UnexpectedEndOfInput(location))?;
+    debug!("Parsing field type: {:?}", type_token);
+    let mut typ = parse_field_type(&type_token)?;
+
+    if let FieldType::MessageOrEnum(name) = &mut typ {
+        while let Some(TokenWithLocation {
+            token: Token::Dot, ..
+        }) = tokens.peek()
+        {
+            tokens.next();
+            match tokens.next() {
+                Some(TokenWithLocation {
+                    token: Token::Identifier(part),
+                    ..
+                }) => {
+                    name.push('.');
+                    name.push_str(part);
+                }
+                Some(other) => {
+                    return Err(ParseError::MissingIdentifier(
+                        format!("Expected type name after '.', found {:?}", other.token),
+                        other.location,
+                    ))
+                }
+                None => return Err(ParseError::UnexpectedEndOfInput(location)),
+            }
+        }
+    }
+
+    Ok(typ)
+}
+
 fn parse_field_type(token: &TokenWithLocation) -> Result<FieldType, ParseError> {
     match &token.token {
         Token::Identifier(typ) => match *typ {
@@ -1437,11 +1471,7 @@ where
         .ok_or_else(|| ParseError::UnexpectedEndOfInput(Location::new(0, 0)))?
         .expect(Token::Comma)?;
 
-    // Parse value type
-    let value_type_token = tokens
-        .next()
-        .ok_or_else(|| ParseError::UnexpectedEndOfInput(Location::new(0, 0)))?;
-    let value_type = parse_field_type(&value_type_token)?;
+    let value_type = parse_type_name(tokens, Location::new(0, 0))?;
 
     // Expect '>'
     tokens

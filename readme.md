@@ -46,16 +46,14 @@ RUST_LOG=trace cargo run
 
 To use the Protobuf to Zod Converter:
 
-1. Place your `.proto` file in the `files` directory. The project currently includes a sample `simple.proto` file.
-
-2. Run the converter:
+1. Run the converter on a `.proto` file (defaults to `files/logdservice.proto`):
    ```
-   cargo run
+   cargo run -- path/to/file.proto
    ```
 
-3. The program will read the `simple.proto` file, parse it, and output "Success!" if the parsing is successful.
-
-Note: The current implementation focuses on parsing the protobuf file. Generation of Zod schemas is a planned feature.
+2. The program parses the file and every file it imports, then prints Zod schemas for all of them, imported
+   files first. Imports are looked up next to the importing file and next to the entry file. A missing import
+   (such as `google/protobuf/*.proto`) is skipped with a warning; run with `RUST_LOG=warn` to see it.
 
 ## Project Structure
 
