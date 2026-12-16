@@ -50,10 +50,15 @@ To use the Protobuf to Zod Converter:
    ```
    cargo run -- path/to/file.proto
    ```
+   Add include folders with `-I`, like `protoc` (both `-I dir` and `-Idir` work, repeat for more folders):
+   ```
+   cargo run -- -I proto -I third_party proto/app/order.proto
+   ```
 
 2. The program parses the file and every file it imports, then prints Zod schemas for all of them, imported
-   files first. Imports are looked up next to the importing file and next to the entry file. A missing import
-   (such as `google/protobuf/*.proto`) is skipped with a warning; run with `RUST_LOG=warn` to see it.
+   files first. Imports are looked up in the `-I` folders (in the given order), then next to the importing file,
+   then next to the entry file. A `-I` folder that does not exist is an error. A missing import (such as
+   `google/protobuf/*.proto`) is skipped with a warning; run with `RUST_LOG=warn` to see it.
 
 ## Project Structure
 
