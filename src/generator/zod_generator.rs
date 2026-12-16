@@ -1,15 +1,16 @@
-use crate::parser::ast::{Enum, Field, FieldType, Message, ProtoFile};
+use crate::parser::ast::{Enum, Field, FieldLabel, FieldType, Message, ProtoFile};
 use std::fmt::Write;
 
 pub fn generate_zod_schemas(proto_file: &ProtoFile) -> String {
-    let mut output = String::new();
+    let mut output = String::from("import { z } from \"zod\";\n\n");
+
+    // Enums first: messages reference them and `const` is not hoisted.
+    for enum_def in &proto_file.enums {
+        generate_enum_schema(&mut output, enum_def);
+    }
 
     for message in &proto_file.messages {
         generate_message_schema(&mut output, message);
-    }
-
-    for enum_def in &proto_file.enums {
-        generate_enum_schema(&mut output, enum_def);
     }
 
     output
@@ -24,7 +25,20 @@ fn generate_message_schema(output: &mut String, message: &Message) {
 }
 
 fn generate_field_schema(output: &mut String, field: &Field) {
-    let field_type = match &field.typ {
+    let mut field_type = match &field.label {
+        FieldLabel::Repeated => format!("z.array({})", generate_field_type(&field.typ)),
+        FieldLabel::Optional | FieldLabel::Required => generate_field_type(&field.typ),
+    };
+
+    if field.label == FieldLabel::Optional {
+        field_type.push_str(".optional()");
+    }
+
+    writeln!(output, "  {}: {},", field.name, field_type).unwrap();
+}
+
+fn generate_field_type(field_type: &FieldType) -> String {
+    match field_type {
         FieldType::Double | FieldType::Float => "z.number()",
         FieldType::Int32
         | FieldType::Int64
@@ -39,11 +53,12 @@ fn generate_field_schema(output: &mut String, field: &Field) {
         FieldType::Bool => "z.boolean()",
         FieldType::String => "z.string()",
         FieldType::Bytes => "z.instanceof(Uint8Array)",
-        FieldType::MessageOrEnum(ref name) => name,
-        FieldType::Map(_, _) => "z.record(z.string(), z.any())", // Simplified for now
-    };
-
-    writeln!(output, "  {}: {},", field.name, field_type).unwrap();
+        FieldType::MessageOrEnum(name) => return name.clone(),
+        FieldType::Map(_, value_type) => {
+            return format!("z.record(z.string(), {})", generate_field_type(value_type))
+        }
+    }
+    .to_string()
 }
 
 fn generate_enum_schema(output: &mut String, enum_def: &Enum) {
@@ -52,4 +67,45 @@ fn generate_enum_schema(output: &mut String, enum_def: &Enum) {
         writeln!(output, "  \"{}\",", value.name).unwrap();
     }
     writeln!(output, "]);").unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::ast::NumberValue;
+
+    #[test]
+    fn generates_repeated_optional_and_map_field_schemas() {
+        let mut message = Message::new("Example".to_string());
+        message.fields = vec![
+            Field {
+                name: "names".to_string(),
+                number: NumberValue::DecimalInt(1),
+                label: FieldLabel::Repeated,
+                typ: FieldType::String,
+                options: Vec::new(),
+            },
+            Field {
+                name: "labels".to_string(),
+                number: NumberValue::DecimalInt(2),
+                label: FieldLabel::Optional,
+                typ: FieldType::Map(Box::new(FieldType::String), Box::new(FieldType::Int32)),
+                options: Vec::new(),
+            },
+            Field {
+                name: "active".to_string(),
+                number: NumberValue::DecimalInt(3),
+                label: FieldLabel::Required,
+                typ: FieldType::Bool,
+                options: Vec::new(),
+            },
+        ];
+        let mut proto_file = ProtoFile::new();
+        proto_file.messages.push(message);
+
+        assert_eq!(
+            generate_zod_schemas(&proto_file),
+            "import { z } from \"zod\";\n\nconst Example = z.object({\n  names: z.array(z.string()),\n  labels: z.record(z.string(), z.number().int()).optional(),\n  active: z.boolean(),\n});\n"
+        );
+    }
 }
